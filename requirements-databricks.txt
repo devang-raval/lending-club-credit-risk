@@ -1,0 +1,5 @@
+# Installed by: setup.ps1 -Databricks
+# Databricks Connect bundles its own Spark client, so don't pip install pyspark alongside it.
+databricks-connect
+databricks-sdk
+mlflow

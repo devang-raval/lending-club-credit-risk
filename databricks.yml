@@ -1,0 +1,59 @@
+# Databricks Asset Bundle for the Lending Club project.
+# The bronze -> silver -> gold medallion job on serverless compute.
+#
+#   databricks bundle deploy -t dev
+#   databricks bundle run lending_club_medallion -t dev
+#
+# One-off local step first: python src/upload_to_databricks.py (raw .csv.gz, model and strategy parquet,
+# reference profiles for the parity checks). Names and column lists come from src/config.py.
+
+bundle:
+  name: lending-club-credit-risk
+
+sync:
+  exclude:                      # keep data and environments local; the job reads from Unity Catalog volumes
+    - data/**
+    - .venv/**
+    - models/**
+    - mlruns/**
+    - reports/**
+    - powerbi/**
+    - "**/__pycache__/**"
+
+resources:
+  jobs:
+    lending_club_medallion:
+      name: lending-club-medallion
+      description: >-
+        Raw Lending Club CSV -> bronze (strings) -> silver (typed loans + outcomes, parity vs local)
+        -> gold (star schema, portfolio aggregates, model and business tables). Data-quality checks fail the run.
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: bronze
+          environment_key: serverless
+          spark_python_task:
+            python_file: ./pipeline/bronze.py
+            parameters: ["--root", "${workspace.file_path}"]
+        - task_key: silver
+          depends_on: [{task_key: bronze}]
+          environment_key: serverless
+          spark_python_task:
+            python_file: ./pipeline/silver.py
+            parameters: ["--root", "${workspace.file_path}"]
+        - task_key: gold
+          depends_on: [{task_key: silver}]
+          environment_key: serverless
+          spark_python_task:
+            python_file: ./pipeline/gold.py
+            parameters: ["--root", "${workspace.file_path}"]
+      environments:
+        - environment_key: serverless
+          spec:
+            environment_version: "3"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://<your-workspace>.cloud.databricks.com   # change this

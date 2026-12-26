@@ -1,0 +1,291 @@
+// Lending Club credit risk: measures used in the report
+// All of them sit in an empty table called _Measures. Colour and label measures are left out.
+
+// Calculated tables
+
+// Share to fund (slider)
+'Approval Share' =
+SELECTCOLUMNS ( GENERATESERIES ( 5, 100, 5 ), "Approval Share", [Value] / 100 )
+
+// Score cut-off (slider and curves)
+'PD Bin' =
+SELECTCOLUMNS ( GENERATESERIES ( 0, 80, 1 ), "PD Bin", [Value] / 100 )
+
+// Loss page
+'Loss Case' =
+DATATABLE ( "Case", STRING, "Order", INTEGER, { { "Expected", 1 }, { "Stressed", 2 }, { "Actual", 3 } } )
+
+// Field parameter: which measure to compare
+'Metric Switcher' = {
+    ( "Loans", NAMEOF ( '_Measures'[Loans] ), 0 ),
+    ( "Funded amount", NAMEOF ( '_Measures'[Funded Amount] ), 1 ),
+    ( "Default rate", NAMEOF ( '_Measures'[Default Rate] ), 2 ),
+    ( "Interest rate", NAMEOF ( '_Measures'[Avg Interest Rate] ), 3 ),
+    ( "Avg loan size", NAMEOF ( '_Measures'[Avg Loan Size] ), 4 ),
+    ( "Avg FICO", NAMEOF ( '_Measures'[Avg FICO] ), 5 )
+}
+
+// Field parameter: how to break it down
+'Breakdown Switcher' = {
+    ( "Grade", NAMEOF ( 'dim_grade_letter'[Grade] ), 0 ),
+    ( "Purpose", NAMEOF ( 'dim_purpose'[purpose_label] ), 1 ),
+    ( "Region", NAMEOF ( 'dim_state'[census_region] ), 2 ),
+    ( "Term", NAMEOF ( 'dim_term'[Term] ), 3 ),
+    ( "Home ownership", NAMEOF ( 'fact_loans'[home_ownership] ), 4 ),
+    ( "Income verification", NAMEOF ( 'fact_loans'[verification_status] ), 5 ),
+    ( "Employment length", NAMEOF ( 'fact_loans'[emp_length] ), 6 ),
+    ( "Application type", NAMEOF ( 'fact_loans'[application_type] ), 7 )
+}
+
+
+// Calculated columns
+
+// fact_scores
+Observed Default = RELATED(fact_loans[default])
+PD Bin = MIN(ROUNDDOWN(fact_scores[pd_recal], 2), 0.80)
+
+// fact_loans
+Outcome =
+IF ( NOT fact_loans[is_closed], "Still open", IF ( fact_loans[default] = 1, "Defaulted", "Paid back" ) )
+
+FICO band =
+SWITCH (
+    TRUE (),
+    fact_loans[fico_mid] < 680, "Under 680",
+    fact_loans[fico_mid] < 700, "680-699",
+    fact_loans[fico_mid] < 720, "700-719",
+    fact_loans[fico_mid] < 750, "720-749",
+    "750 and over"
+)
+
+Loan vs income =
+VAR r = DIVIDE ( fact_loans[loan_amnt], fact_loans[annual_inc] )
+RETURN
+    SWITCH (
+        TRUE (),
+        ISBLANK ( r ), "Not known",
+        r < 0.1, "Under 10%",
+        r < 0.2, "10-20%",
+        r < 0.3, "20-30%",
+        r < 0.4, "30-40%",
+        "40% and over"
+    )
+
+New accounts =
+SWITCH (
+    TRUE (),
+    ISBLANK ( fact_loans[acc_open_past_24mths] ), "Not known",
+    fact_loans[acc_open_past_24mths] <= 1, "0-1",
+    fact_loans[acc_open_past_24mths] <= 3, "2-3",
+    fact_loans[acc_open_past_24mths] <= 5, "4-5",
+    fact_loans[acc_open_past_24mths] <= 8, "6-8",
+    "9 or more"
+)
+
+
+// Portfolio
+
+Loans = COUNTROWS(fact_loans)
+
+Funded Amount = SUM(fact_loans[funded_amnt])
+
+Avg Loan Size = DIVIDE([Funded Amount], [Loans])
+
+Avg Interest Rate =
+DIVIDE(SUMX(fact_loans, fact_loans[int_rate] * fact_loans[funded_amnt]), [Funded Amount]) / 100
+
+Avg FICO = AVERAGE(fact_loans[fico_mid])
+
+Share of Loans = DIVIDE([Loans], CALCULATE([Loans], ALLSELECTED()))
+
+
+// Defaults
+
+Closed Loans = CALCULATE([Loans], fact_loans[is_closed] = TRUE())
+
+Defaults = CALCULATE(SUM(fact_loans[default]), fact_loans[is_closed] = TRUE())
+
+Default Rate = DIVIDE([Defaults], [Closed Loans])
+
+Closed Share = DIVIDE([Closed Loans], [Loans])
+
+
+// Vintages
+
+Cumulative Default Rate =
+IF(HASONEVALUE(agg_vintage_curves[months_on_book]), DIVIDE(SUM(agg_vintage_curves[cum_defaults]), SUM(agg_vintage_curves[loans])))
+
+
+// Model performance
+
+Scored Loans = COUNTROWS(fact_scores)
+
+Predicted PD = AVERAGE(fact_scores[pd_recal])
+
+Observed Default Rate (Scored) = AVERAGE(fact_scores[Observed Default])
+
+Calibration Gap = [Predicted PD] - [Observed Default Rate (Scored)]
+
+Bads = SUM(fact_scores[Observed Default])
+
+Goods = [Scored Loans] - [Bads]
+
+True Positive Rate =
+VAR _cut = SELECTEDVALUE('PD Bin'[PD Bin])
+RETURN DIVIDE(CALCULATE([Bads], fact_scores[PD Bin] >= _cut), [Bads])
+
+False Positive Rate =
+VAR _cut = SELECTEDVALUE('PD Bin'[PD Bin])
+RETURN DIVIDE(CALCULATE([Goods], fact_scores[PD Bin] >= _cut), [Goods])
+
+KS Gap = [True Positive Rate] - [False Positive Rate]
+
+KS Statistic = MAXX(ALL('PD Bin'[PD Bin]), [KS Gap])
+
+// Area under the curve from one-point score bands. Ties inside a band count half.
+AUC =
+VAR _bins = ADDCOLUMNS(VALUES(fact_scores[PD Bin]), "@b", [Bads], "@g", [Goods])
+VAR _B = SUMX(_bins, [@b])
+VAR _G = SUMX(_bins, [@g])
+VAR _num =
+    SUMX(
+        _bins,
+        VAR _cut = fact_scores[PD Bin]
+        VAR _above = SUMX(FILTER(_bins, fact_scores[PD Bin] > _cut), [@b])
+        RETURN [@g] * (_above + 0.5 * [@b])
+    )
+RETURN DIVIDE(_num, _B * _G)
+
+Gini = 2 * [AUC] - 1
+
+Flagged Share =
+VAR _cut = SELECTEDVALUE('PD Bin'[PD Bin])
+VAR _flagged = CALCULATE([Scored Loans], fact_scores[PD Bin] >= _cut)
+RETURN DIVIDE(_flagged, [Scored Loans])
+
+
+// Expected loss
+
+EL Base = SUM(fact_expected_loss[el_base_usd])
+
+EL Drift = SUM(fact_expected_loss[el_drift_usd])
+
+Expected Return =
+DIVIDE(SUMX(fact_expected_loss, fact_expected_loss[exp_ret] * fact_expected_loss[funded_amnt]), SUM(fact_expected_loss[funded_amnt]))
+
+Expected Return (Drift) =
+VAR _t = FILTER(fact_expected_loss, NOT ISBLANK(fact_expected_loss[exp_ret_drift]))
+RETURN DIVIDE(SUMX(_t, fact_expected_loss[exp_ret_drift] * fact_expected_loss[funded_amnt]), SUMX(_t, fact_expected_loss[funded_amnt]))
+
+
+// Funding strategy
+
+Selected Approval Share = SELECTEDVALUE('Approval Share'[Approval Share], 0.8)
+
+Selected Split = SELECTEDVALUE(profit_curves[split], "test")
+
+Curve Profit =
+VAR _s = [Selected Split]
+RETURN CALCULATE(SUM(profit_curves[profit_net_fee_usd]), profit_curves[split] = _s)
+
+Profit at Selected Share =
+VAR _share = ROUND([Selected Approval Share], 2)
+VAR _s = [Selected Split]
+RETURN CALCULATE(SUM(profit_curves[profit_net_fee_usd]), profit_curves[split] = _s, FILTER(ALL(profit_curves[target_share]), ROUND(profit_curves[target_share], 2) = _share))
+
+Default Rate at Selected Share =
+VAR _share = ROUND([Selected Approval Share], 2)
+VAR _s = [Selected Split]
+RETURN CALCULATE(DIVIDE(SUMX(profit_curves, profit_curves[default_rate] * profit_curves[n_funded]), SUM(profit_curves[n_funded])), profit_curves[split] = _s, FILTER(ALL(profit_curves[target_share]), ROUND(profit_curves[target_share], 2) = _share))
+
+Profit Uplift vs LC Grading =
+[Profit at Selected Share] - CALCULATE([Profit at Selected Share], REMOVEFILTERS(dim_strategy), dim_strategy[Strategy] = "lc_subgrade")
+
+Profit Uplift vs Fund All =
+VAR _s = [Selected Split]
+RETURN [Profit at Selected Share] - CALCULATE(SUM(profit_curves[profit_net_fee_usd]), REMOVEFILTERS(dim_strategy), REMOVEFILTERS(profit_curves[target_share]), dim_strategy[Strategy] = "fund_all", profit_curves[split] = _s)
+
+
+// Versions used on the pages (scaled or fixed to one model)
+
+Funded ($B) = DIVIDE ( [Funded Amount], 1000000000 )
+
+Still Open % = 1 - [Closed Share]
+
+Defaults So Far % =
+VAR m = SELECTEDVALUE ( agg_vintage_curves[months_on_book] )
+VAR ok = CALCULATE ( MIN ( agg_vintage_curves[observable_months] ), REMOVEFILTERS ( agg_vintage_curves[months_on_book] ) )
+RETURN IF ( m <= ok, [Cumulative Default Rate] )
+
+Defaulted by Month 12 = CALCULATE ( [Defaults So Far %], agg_vintage_curves[months_on_book] = 12 )
+
+AUC Gain vs LC Grade =
+ROUND ( [AUC] - CALCULATE ( [AUC], REMOVEFILTERS ( dim_model ), dim_model[Model] = "benchmark" ), 3 )
+
+Bad Loans Caught = [True Positive Rate]
+
+Good Loans Turned Away = [False Positive Rate]
+
+Loans Turned Away = [Flagged Share]
+
+Bad Share of Turned Away =
+VAR c = SELECTEDVALUE ( 'PD Bin'[PD Bin] )
+RETURN CALCULATE ( DIVIDE ( [Bads], [Scored Loans] ), fact_scores[PD Bin] >= c )
+
+Curve Return =
+VAR s = [Selected Split]
+RETURN CALCULATE ( DIVIDE ( SUM ( profit_curves[profit_net_fee_usd] ), SUM ( profit_curves[funded_usd] ) ), profit_curves[split] = s )
+
+Model B Profit at Share =
+DIVIDE ( CALCULATE ( [Profit at Selected Share], REMOVEFILTERS ( dim_strategy ), dim_strategy[Strategy] = "pd_B_lgbm" ), 1000000 )
+
+Model B Gain vs LC =
+DIVIDE ( CALCULATE ( [Profit Uplift vs LC Grading], REMOVEFILTERS ( dim_strategy ), dim_strategy[Strategy] = "pd_B_lgbm" ), 1000000 )
+
+Model B Gain vs Everyone =
+DIVIDE ( CALCULATE ( [Profit Uplift vs Fund All], REMOVEFILTERS ( dim_strategy ), dim_strategy[Strategy] = "pd_B_lgbm" ), 1000000 )
+
+Model B Default Rate =
+CALCULATE ( [Default Rate at Selected Share], REMOVEFILTERS ( dim_strategy ), dim_strategy[Strategy] = "pd_B_lgbm" )
+
+Actual Loss =
+DIVIDE ( CALCULATE ( SUM ( profit_curves[realised_loss_usd] ), REMOVEFILTERS ( dim_strategy ), dim_strategy[Strategy] = "fund_all", profit_curves[split] = "test" ), 1000000 )
+
+Loss Case Amount =
+SWITCH ( SELECTEDVALUE ( 'Loss Case'[Order] ), 1, DIVIDE ( CALCULATE ( [EL Base], fact_expected_loss[split] = "test", dim_model[Model] = "B_lgbm" ), 1000000 ), 2, DIVIDE ( CALCULATE ( [EL Drift], fact_expected_loss[split] = "test", dim_model[Model] = "B_lgbm" ), 1000000 ), 3, [Actual Loss] )
+
+Left After Cost, Model =
+CALCULATE ( SUM ( strategy_results[excess_net_musd] ), strategy_results[pd_kind] = "base PD" )
+
+Left After Cost, Everyone =
+CALCULATE ( SUM ( strategy_results[fund_all_excess_net_musd] ), strategy_results[pd_kind] = "base PD" )
+
+Share of Finished =
+DIVIDE ( [Closed Loans], CALCULATE ( [Closed Loans], ALLSELECTED ( dim_grade_letter ) ) )
+
+Share of Defaults =
+DIVIDE ( [Defaults], CALCULATE ( [Defaults], ALLSELECTED ( dim_grade_letter ) ) )
+
+Purpose Default Rate = IF ( [Closed Loans] >= 300, [Default Rate] )
+
+State Default Rate = IF ( [Closed Loans] >= 300, [Default Rate] )
+
+Share of Bad Loans = DIVIDE ( [Bads], CALCULATE ( [Bads], ALLSELECTED ( fact_scores[PD Bin] ) ) )
+
+Share of Good Loans = DIVIDE ( [Goods], CALCULATE ( [Goods], ALLSELECTED ( fact_scores[PD Bin] ) ) )
+
+Curve Gain vs LC =
+IF ( NOT ISBLANK ( [Curve Profit] ), DIVIDE ( [Curve Profit] - CALCULATE ( [Curve Profit], REMOVEFILTERS ( dim_strategy ), dim_strategy[Strategy] = "lc_subgrade" ), 1000000 ) )
+
+Loss Shortfall =
+[Actual Loss] - DIVIDE ( CALCULATE ( [EL Base], fact_expected_loss[split] = "test", dim_model[Model] = "B_lgbm" ), 1000000 )
+
+Return Lost in Stress = [Expected Return] - [Expected Return (Drift)]
+
+Default Rate (%) = 100 * [Default Rate]
+
+Lent ($M) = DIVIDE ( [Funded Amount], 1000000 )
+
+Expected Loss ($M) = DIVIDE ( [EL Base], 1000000 )
+
+Profit at Share ($M) = DIVIDE ( [Profit at Selected Share], 1000000 )
