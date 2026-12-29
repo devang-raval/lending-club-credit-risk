@@ -2,7 +2,7 @@
 
 The loan file is too big for GitHub, so it isn't here. Get it from Kaggle: [Lending Club loan data](https://www.kaggle.com/datasets/wordsforthewise/lending-club). `setup.ps1` downloads it into `data/raw` if you have a Kaggle token, or put `accepted_2007_to_2018Q4.csv.gz` there yourself.
 
-**Licence:** the Kaggle page lists it as [CC0 (public domain)](https://creativecommons.org/publicdomain/zero/1.0/), checked in December 2026. The person who uploaded it to Kaggle chose that label, not LendingClub. The loan file itself isn't shared here, only results made from it.
+**Licence:** the Kaggle page lists it as [CC0 (public domain)](https://creativecommons.org/publicdomain/zero/1.0/), checked in December 2026. The person who uploaded it to Kaggle chose that label, not LendingClub. The loan file itself isn't shared here, only results made from it and a five-row preview in notebook 01.
 
 What is in `processed`:
 
