@@ -12,7 +12,7 @@ If you could choose which Lending Club loans to put money into, could a model ch
 - **Lending Club's interest rate is hard to beat.** On its own it ranks 2015 loans with an AUC of 0.678. The best model gets 0.702.
 - **Credit bureau data alone does slightly better than that rate.** A LightGBM model that never sees the rate or grade scores 0.688, and earns as much as the models that do.
 - **At 80% funded, that model makes $13.5M more** than picking the same number of loans by grade.
-- **Being choosy only pays if your money has another use.** If it doesn't, funding everything makes the most in total: $192M against $184M. If the money costs 6%, funding everything loses $25M and picking by expected return about breaks even.
+- **Being choosy pays most when your money has another use.** If it doesn't, the gain is small: skipping the riskiest 5% made $196M in 2015, against $192M for funding everything. The 2014 loans wouldn't have told you to do that, because there funding everything came out slightly ahead. If the money costs 6%, funding everything loses $25M and picking by expected return about breaks even.
 - **The models were too optimistic about 2015.** Losses came to $274M against $243M expected. About a third of the gap is more defaults than predicted. The rest is that each default cost more.
 
 These are loans Lending Club had already approved, so this is about choosing between them. It says nothing about the people it turned down.
